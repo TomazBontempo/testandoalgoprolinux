@@ -11,6 +11,7 @@
 #pragma once
 
 #include <KIO/ForwardingWorkerBase>
+#include <QUrl>
 
 #include <QStringList>
 
