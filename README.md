@@ -56,16 +56,28 @@ sudo dnf install cmake gcc-c++ extra-cmake-modules \
     qt6-qtbase-devel kf6-kio-devel kf6-kconfig-devel
 ```
 
-Compilação:
+Antes de compilar, confirme onde ficam os plugins KIO no seu sistema —
+o `.so` precisa cair no mesmo diretório dos workers oficiais:
 
 ```sh
-cmake -B build -DCMAKE_BUILD_TYPE=Release
+ls /usr/lib64/qt6/plugins/kf6/kio/    # deve listar file.so, sftp.so etc.
+```
+
+Compilação (o prefixo `/usr` garante a instalação nesse diretório; o
+padrão do CMake, `/usr/local`, ficaria fora do caminho de plugins do KDE):
+
+```sh
+cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
 cmake --build build
 sudo cmake --install build
 kbuildsycoca6   # atualiza o cache de protocolos do KDE
 ```
 
-O plugin é instalado em `<plugindir>/kf6/kio/rclonemount.so`.
+Verifique o resultado:
+
+```sh
+ls /usr/lib64/qt6/plugins/kf6/kio/rclonemount.so
+```
 
 ## Fase 1 — diagnóstico (padrão)
 
@@ -73,7 +85,11 @@ Há um detalhe crítico a verificar por protótipo: **quais operações o
 Dolphin chama ao montar a tela da Network** (`stat()` apenas, ou também
 `listDir()` antecipado). Por isso o worker inicia, por padrão, em **modo
 de diagnóstico**: registra todas as operações recebidas e **nunca** toca
-`/mnt/cloud` — nada é montado, em hipótese alguma.
+`/mnt/cloud` — nada é montado. Todas as operações encaminháveis do
+`ForwardingWorkerBase` (`get`, `put`, `mkdir`, `rename`, `copy`, `del`,
+`symlink`, `chmod`, `setModificationTime`) são sobrescritas e recusadas
+enquanto o diagnóstico estiver ativo; `stat`/`listDir`/`mimetype` são
+respondidas apenas com dados sintéticos.
 
 1. Copie a configuração de exemplo e ajuste os remotes:
 
@@ -81,9 +97,21 @@ de diagnóstico**: registra todas as operações recebidas e **nunca** toca
    cp examples/kio_rclonemountrc ~/.config/kio_rclonemountrc
    ```
 
-2. Instale os atalhos de teste na visão Network:
+2. **Substitua** os atalhos antigos da visão Network. Os atalhos atuais
+   (`onedrive-rclone.desktop`, `googledrive-rclone.desktop`) apontam
+   diretamente para `file:///mnt/cloud/...` — se permanecerem, haverá
+   entradas duplicadas e eles continuarão montando os dois drives. Faça
+   backup, remova-os e só então instale os novos:
 
    ```sh
+   mkdir -p ~/remoteview-backup
+   mv ~/.local/share/remoteview/onedrive-rclone.desktop \
+      ~/.local/share/remoteview/googledrive-rclone.desktop \
+      ~/remoteview-backup/ 2>/dev/null
+
+   # confira se não sobrou nenhum atalho apontando para /mnt/cloud
+   grep -l 'file:///mnt/cloud' ~/.local/share/remoteview/*.desktop 2>/dev/null
+
    mkdir -p ~/.local/share/remoteview
    cp examples/remoteview/OneDrive.desktop examples/remoteview/GoogleDrive.desktop ~/.local/share/remoteview/
    ```
@@ -142,10 +170,35 @@ Para testes rápidos, a variável de ambiente `KIO_RCLONEMOUNT_DIAGNOSTIC=1`
 | `Remotes` | *(vazio)* | Lista explícita (ex.: `OneDrive,GoogleDrive`). Se vazia, o worker enumera os subdiretórios de `MountRoot` — leitura do diretório-pai, que não atravessa os mountpoints e não aciona automounts. |
 | `DiagnosticMode` | `true` | Fase 1. Mude para `false` na Fase 2. |
 
+## Desinstalação e rollback
+
+Para voltar exatamente ao estado anterior (nada além disto foi alterado —
+as units do systemd e a configuração do rclone nunca são tocadas):
+
+```sh
+# 1. Remover o plugin
+sudo rm /usr/lib64/qt6/plugins/kf6/kio/rclonemount.so
+kbuildsycoca6
+
+# 2. Remover a configuração e o log de diagnóstico
+rm -f ~/.config/kio_rclonemountrc
+rm -rf ~/.cache/kio_rclonemount
+
+# 3. Restaurar os atalhos originais
+rm -f ~/.local/share/remoteview/OneDrive.desktop \
+      ~/.local/share/remoteview/GoogleDrive.desktop \
+      ~/.local/share/remoteview/CloudDrives.desktop
+mv ~/remoteview-backup/*.desktop ~/.local/share/remoteview/ 2>/dev/null
+```
+
+Reinicie o Dolphin em seguida. Se preferir apenas desativar temporariamente
+o worker sem desinstalar, basta restaurar os atalhos antigos: sem URLs
+`rclonemount:/` em uso, o worker nunca é iniciado.
+
 ## Estrutura do projeto
 
 ```text
-kio-rclonemount/
+.
 ├── CMakeLists.txt
 ├── rclonemount.json          # registro do protocolo (embutido no plugin)
 ├── examples/                 # config e atalhos .desktop de exemplo

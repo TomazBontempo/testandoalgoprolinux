@@ -31,10 +31,12 @@ public:
     KIO::WorkerResult rename(const QUrl &src, const QUrl &dest, KIO::JobFlags flags) override;
     KIO::WorkerResult copy(const QUrl &src, const QUrl &dest, int permissions, KIO::JobFlags flags) override;
     KIO::WorkerResult del(const QUrl &url, bool isfile) override;
+    KIO::WorkerResult symlink(const QString &target, const QUrl &dest, KIO::JobFlags flags) override;
+    KIO::WorkerResult chmod(const QUrl &url, int permissions) override;
+    KIO::WorkerResult setModificationTime(const QUrl &url, const QDateTime &mtime) override;
 
 protected:
     bool rewriteUrl(const QUrl &url, QUrl &newUrl) override;
-    void adjustUDSEntry(KIO::UDSEntry &entry, UDSEntryCreationMode creationMode) const override;
 
 private:
     QStringList remoteNames() const;
