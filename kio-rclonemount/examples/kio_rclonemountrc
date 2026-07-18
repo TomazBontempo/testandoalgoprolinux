@@ -1,0 +1,14 @@
+# Copie para ~/.config/kio_rclonemountrc
+[General]
+# Diretório onde os automounts do systemd/rclone estão configurados.
+MountRoot=/mnt/cloud
+
+# Lista explícita de remotes (opção mais conservadora). Se vazio ou ausente,
+# o worker enumera os subdiretórios de MountRoot — a leitura do diretório-pai
+# não atravessa os pontos de montagem e não aciona os automounts.
+Remotes=OneDrive,GoogleDrive
+
+# Fase 1 (padrão): true — apenas registra as operações em
+# ~/.cache/kio_rclonemount/diagnostic.log e nunca toca /mnt/cloud.
+# Fase 2: mude para false após validar o log.
+DiagnosticMode=true

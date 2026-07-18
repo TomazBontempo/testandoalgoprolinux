@@ -1,0 +1,30 @@
+{
+    "KDE-KIO-Protocols": {
+        "rclonemount": {
+            "Class": ":internet",
+            "Icon": "folder-remote",
+            "X-DocPath": "",
+            "copyFromFile": true,
+            "copyToFile": true,
+            "deleting": true,
+            "exec": "kf6/kio/rclonemount",
+            "input": "none",
+            "listing": [
+                "Name",
+                "Type",
+                "Size",
+                "Date",
+                "Access",
+                "Owner",
+                "Group",
+                "Link"
+            ],
+            "makedir": true,
+            "moving": true,
+            "output": "filesystem",
+            "protocol": "rclonemount",
+            "reading": true,
+            "writing": true
+        }
+    }
+}

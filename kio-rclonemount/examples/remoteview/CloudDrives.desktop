@@ -1,0 +1,8 @@
+# Alternativa "completamente segura": um único atalho para a raiz do
+# protocolo. A listagem da raiz é 100% sintética, então mesmo que o Dolphin
+# chame listDir() antecipadamente para os atalhos da Network, nada é montado.
+[Desktop Entry]
+Icon=folder-cloud
+Name=Cloud Drives
+Type=Link
+URL=rclonemount:/
