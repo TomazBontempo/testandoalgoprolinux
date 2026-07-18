@@ -263,6 +263,33 @@ KIO::WorkerResult RcloneMountWorker::del(const QUrl &url, bool isfile)
     return ForwardingWorkerBase::del(url, isfile);
 }
 
+KIO::WorkerResult RcloneMountWorker::symlink(const QString &target, const QUrl &dest, KIO::JobFlags flags)
+{
+    logOperation(QStringLiteral("symlink"), dest);
+    if (m_diagnosticMode) {
+        return diagnosticRefusal();
+    }
+    return ForwardingWorkerBase::symlink(target, dest, flags);
+}
+
+KIO::WorkerResult RcloneMountWorker::chmod(const QUrl &url, int permissions)
+{
+    logOperation(QStringLiteral("chmod"), url);
+    if (m_diagnosticMode) {
+        return diagnosticRefusal();
+    }
+    return ForwardingWorkerBase::chmod(url, permissions);
+}
+
+KIO::WorkerResult RcloneMountWorker::setModificationTime(const QUrl &url, const QDateTime &mtime)
+{
+    logOperation(QStringLiteral("setModificationTime"), url);
+    if (m_diagnosticMode) {
+        return diagnosticRefusal();
+    }
+    return ForwardingWorkerBase::setModificationTime(url, mtime);
+}
+
 bool RcloneMountWorker::rewriteUrl(const QUrl &url, QUrl &newUrl)
 {
     if (url.scheme() != QLatin1String("rclonemount")) {
@@ -284,24 +311,4 @@ bool RcloneMountWorker::rewriteUrl(const QUrl &url, QUrl &newUrl)
 
     newUrl = QUrl::fromLocalFile(candidate);
     return true;
-}
-
-void RcloneMountWorker::adjustUDSEntry(KIO::UDSEntry &entry, UDSEntryCreationMode creationMode) const
-{
-    // Expõe o caminho local real para que os aplicativos abram os arquivos
-    // diretamente de /mnt/cloud em vez de copiá-los via KIO.
-    const QUrl processed = processedUrl();
-    if (!processed.isLocalFile()) {
-        return;
-    }
-
-    QString localPath = processed.toLocalFile();
-    if (creationMode == UDSEntryCreationInListDir) {
-        const QString name = entry.stringValue(KIO::UDSEntry::UDS_NAME);
-        if (name.isEmpty() || name == QLatin1String(".") || name == QLatin1String("..")) {
-            return;
-        }
-        localPath += QLatin1Char('/') + name;
-    }
-    entry.replace(KIO::UDSEntry::UDS_LOCAL_PATH, localPath);
 }
