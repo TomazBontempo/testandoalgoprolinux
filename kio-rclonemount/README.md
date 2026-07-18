@@ -46,9 +46,17 @@ plugin, o mesmo mecanismo usado pelo `kio-gdrive`.
 
 ## Compilação e instalação
 
-Dependências (nomes em distros baseadas em Arch/openSUSE/Fedora variam):
-CMake ≥ 3.16, extra-cmake-modules, Qt 6 (Core) e KDE Frameworks 6
-(KIO e KConfig, pacotes de desenvolvimento).
+Dependências: CMake ≥ 3.16, extra-cmake-modules, Qt 6 (Core) e
+KDE Frameworks 6 (KIO e KConfig, pacotes de desenvolvimento).
+
+No Fedora KDE Plasma:
+
+```sh
+sudo dnf install cmake gcc-c++ extra-cmake-modules \
+    qt6-qtbase-devel kf6-kio-devel kf6-kconfig-devel
+```
+
+Compilação:
 
 ```sh
 cmake -B build -DCMAKE_BUILD_TYPE=Release
