@@ -116,11 +116,17 @@ respondidas apenas com dados sintéticos.
    cp examples/remoteview/OneDrive.desktop examples/remoteview/GoogleDrive.desktop ~/.local/share/remoteview/
    ```
 
-3. Abra **Network** no Dolphin (sem clicar nos atalhos) e consulte o log:
+3. Limpe o log de execuções anteriores, abra **Network** no Dolphin
+   (sem clicar nos atalhos) e consulte o log:
 
    ```sh
+   rm -f ~/.cache/kio_rclonemount/diagnostic.log
+   # ... abrir Network no Dolphin ...
    cat ~/.cache/kio_rclonemount/diagnostic.log
    ```
+
+   Repita o `rm -f` antes de cada rodada de teste, para que operações de
+   rodadas anteriores não se misturem às atuais.
 
    (As mesmas linhas vão para o journal, categoria de log
    `kf.kio.workers.rclonemount`.)
@@ -151,7 +157,12 @@ Após validar o log, edite `~/.config/kio_rclonemountrc`:
 DiagnosticMode=false
 ```
 
-Pronto. Nenhuma recompilação é necessária. A partir daí:
+Depois **feche completamente e reabra o Dolphin**: a configuração é lida
+quando o processo do worker inicia, e o KIO mantém workers vivos em um
+pool por alguns minutos — um worker remanescente continuaria em modo
+diagnóstico até ser reciclado.
+
+Nenhuma recompilação é necessária. A partir daí:
 
 ```text
 Abrir Network        → stat()    → não monta

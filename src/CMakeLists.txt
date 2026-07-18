@@ -21,6 +21,11 @@ target_link_libraries(kio_rclonemount
     KF6::KIOCore
 )
 
-set_target_properties(kio_rclonemount PROPERTIES OUTPUT_NAME "rclonemount")
+# PREFIX "" evita o "lib" padrão do Linux: o plugin precisa se chamar
+# rclonemount.so (como em "exec": "kf6/kio/rclonemount"), não librclonemount.so
+set_target_properties(kio_rclonemount PROPERTIES
+    OUTPUT_NAME "rclonemount"
+    PREFIX ""
+)
 
 install(TARGETS kio_rclonemount DESTINATION ${KDE_INSTALL_PLUGINDIR}/kf6/kio)
