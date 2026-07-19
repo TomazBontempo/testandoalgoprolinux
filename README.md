@@ -1,210 +1,393 @@
 # kio-rclonemount
 
-Worker KIO (KDE Frameworks 6 / Qt 6) que expõe os pontos de automount do
-rclone como o protocolo virtual `rclonemount:/`, para que **abrir a visão
-Network do Dolphin não dispare os automounts do systemd**. Somente entrar
-de fato em um remote aciona o mount daquele remote — e apenas dele.
+Worker KIO (KDE Frameworks 6 / Qt 6) que expõe pontos de automount do
+rclone como o protocolo virtual `rclonemount:/` no Dolphin. Os remotes
+aparecem na visão **Rede** sem serem montados; cada um é montado pelo
+systemd **somente quando você o abre**, e desmontado automaticamente
+após ficar ocioso.
 
-Nada muda na configuração existente: o `rclone`, as units do `systemd`, os
-pontos em `/mnt/cloud` e o timeout de cinco minutos continuam exatamente
-como estão. O worker roda como o seu usuário e não executa `sudo` nem
-`systemctl`: o simples acesso ao caminho `/mnt/cloud/<remote>/...` já
-aciona o automount configurado.
+```text
+Dolphin
+   ↓
+rclonemount:/MeuDrive        (URL virtual — respondida em memória)
+   ↓
+/mnt/cloud/MeuDrive          (caminho real — tocado só ao entrar)
+   ↓
+systemd .automount → .mount
+   ↓
+rclone mount
+```
+
+Ao longo deste guia, `MeuDrive` é um nome de exemplo — substitua pelo
+nome de cada remote seu (ex.: `OneDrive`, `GoogleDrive`, `Dropbox`).
 
 ## Como funciona
 
-Os atalhos da Network deixam de apontar para `file:///mnt/cloud/...` e
-passam a apontar para URLs virtuais:
+O worker **não executa** `rclone mount`, `systemctl` nem `sudo`. Ele
+apenas traduz endereços `rclonemount:/...` para os caminhos sob o
+diretório de montagem — e escolhe *quando* tocar neles:
 
-```ini
-URL=rclonemount:/OneDrive
-URL=rclonemount:/GoogleDrive
-```
-
-- **`stat(rclonemount:/OneDrive)`** (o que o Dolphin faz ao montar a tela
-  da Network): respondido **em memória** — "é uma pasta, ícone
-  `folder-remote`" — sem consultar `/mnt/cloud/OneDrive`. Os rclones
-  permanecem inativos.
-- **`listDir(rclonemount:/OneDrive)`** (duplo clique no atalho): a URL é
-  reescrita para `file:///mnt/cloud/OneDrive` e encaminhada ao worker
-  `file` via `KIO::ForwardingWorkerBase`. O acesso ao caminho real dispara
-  `mnt-cloud-OneDrive.automount → mnt-cloud-OneDrive.mount → rclone mount`.
-  Somente o OneDrive é montado.
-- **`listDir(rclonemount:/)`** (raiz do protocolo): listagem 100%
-  sintética com um item por remote — base do atalho alternativo
-  "Cloud Drives" (ver abaixo).
+- **`stat()` do primeiro nível** (o que o Dolphin faz ao desenhar a
+  Rede): respondido em memória — "é uma pasta, ícone `folder-remote`" —
+  sem consultar o caminho real. Nenhum automount é acionado.
+- **`listDir()` e leituras dentro de um remote** (quando você entra de
+  fato): a URL é reescrita para o caminho real e encaminhada ao worker
+  `file` via `KIO::ForwardingWorkerBase`. O primeiro acesso ao caminho
+  é o que aciona a unidade `.automount` do systemd — somente a daquele
+  remote.
+- **`listDir()` da raiz** (`rclonemount:/`): listagem 100% sintética
+  com um item por remote, sem tocar nenhum mount.
 
 A tradução de caminhos é direta:
 
 ```text
-rclonemount:/OneDrive/Documentos   → /mnt/cloud/OneDrive/Documentos
-rclonemount:/GoogleDrive/Projetos  → /mnt/cloud/GoogleDrive/Projetos
+rclonemount:/MeuDrive/Documentos → /mnt/cloud/MeuDrive/Documentos
 ```
 
-O protocolo é registrado no KDE pelo `rclonemount.json` embutido no
-plugin, o mesmo mecanismo usado pelo `kio-gdrive`.
+**Sobre os nomes**: os nomes usados pelo worker são os dos **diretórios
+de montagem** (subpastas de `MountRoot`), não necessariamente os nomes
+internos cadastrados no `rclone config`. Exemplo:
 
-## Compilação e instalação
+```text
+Remote no rclone:  onedrive-pessoal:
+Ponto local:       /mnt/cloud/OneDrive
+Remotes= no rc:    OneDrive
+URL no Dolphin:    rclonemount:/OneDrive
+```
 
-Dependências: CMake ≥ 3.16, extra-cmake-modules, Qt 6 (Core) e
-KDE Frameworks 6 (KIO e KConfig, pacotes de desenvolvimento).
+## 1. Pré-requisito: montagem sob demanda com systemd
 
-No Fedora KDE Plasma:
+O plugin não monta nada — ele pressupõe que acessar
+`/mnt/cloud/<Remote>` já monta o remote via systemd automount. Se você
+ainda não tem isso, configure primeiro (uma vez por remote):
+
+**a)** Tenha o remote configurado e funcionando no rclone:
 
 ```sh
-sudo dnf install cmake gcc-c++ extra-cmake-modules \
+rclone config          # criar/verificar o remote
+rclone config file     # anotar o caminho do rclone.conf
+rclone lsd MeuDrive:   # deve listar as pastas do topo do remote
+```
+
+Testar com `rclone lsd` antes de criar as units separa problemas de
+autenticação do rclone de problemas no systemd/KIO.
+
+**b)** Notas sobre FUSE, conforme a sua arquitetura:
+
+- Se as units rodarem como **root** (units de sistema, como no exemplo
+  abaixo) e quem acessa os arquivos for o seu usuário de desktop, a
+  opção `allow_other` é necessária nas `Options` da unit — sem ela, só
+  quem montou enxerga o filesystem.
+- `user_allow_other` em `/etc/fuse.conf` só é exigido quando quem
+  **monta** é um usuário não-root. Para units de sistema, normalmente
+  não é preciso mexer nesse arquivo.
+- O helper `mount.rclone` só é necessário se a unit usar `Type=rclone`
+  (como no exemplo abaixo). Se não existir no seu sistema:
+
+  ```sh
+  sudo ln -s "$(which rclone)" /usr/sbin/mount.rclone
+  ```
+
+**c)** Crie o par de units. O nome dos arquivos deve espelhar o caminho
+(`/mnt/cloud/MeuDrive` → `mnt-cloud-MeuDrive.*`); para caminhos com
+espaços ou acentos, gere o nome correto com:
+
+```sh
+systemd-escape --path --suffix=mount /mnt/cloud/MeuDrive
+systemd-escape --path --suffix=automount /mnt/cloud/MeuDrive
+```
+
+`/etc/systemd/system/mnt-cloud-MeuDrive.mount`:
+
+```ini
+[Unit]
+Description=rclone mount de MeuDrive
+
+[Mount]
+What=MeuDrive:
+Where=/mnt/cloud/MeuDrive
+Type=rclone
+Options=rw,_netdev,allow_other,args2env,vfs-cache-mode=writes,config=/CAMINHO/DO/rclone.conf,cache-dir=/var/cache/rclone
+```
+
+`/etc/systemd/system/mnt-cloud-MeuDrive.automount`:
+
+```ini
+[Unit]
+Description=Automount de MeuDrive
+
+[Automount]
+Where=/mnt/cloud/MeuDrive
+TimeoutIdleSec=300
+
+[Install]
+WantedBy=multi-user.target
+```
+
+**d)** Ative a `.automount` (não a `.mount` — quem monta é o gatilho):
+
+```sh
+sudo systemctl daemon-reload
+sudo systemctl enable --now mnt-cloud-MeuDrive.automount
+
+systemctl is-active mnt-cloud-MeuDrive.automount   # esperado: active
+systemctl is-active mnt-cloud-MeuDrive.mount       # esperado: inactive
+ls /mnt/cloud/MeuDrive                             # monta sob demanda e lista
+```
+
+> **Sobre o `TimeoutIdleSec`**: com `TimeoutIdleSec=300`, o systemd
+> **tentará** desmontar o filesystem após cerca de cinco minutos sem
+> acessos. A desmontagem real pode ocorrer depois disso, caso haja
+> acessos residuais, arquivos abertos, diretórios em uso ou pela
+> própria cadência das verificações de expiração. Em testes no Fedora,
+> o desmonte ocorreu por volta de 8 minutos. Use ~15 minutos como
+> critério prático para começar a investigar — não como garantia do
+> systemd.
+
+## 2. Compilação e instalação do plugin
+
+Dependências no Fedora (em outras distros os nomes variam; o necessário
+é CMake, extra-cmake-modules e os headers de desenvolvimento do Qt 6 e
+do KF6 KIO/KConfig):
+
+```sh
+sudo dnf install git gcc-c++ cmake extra-cmake-modules \
     qt6-qtbase-devel kf6-kio-devel kf6-kconfig-devel
 ```
 
-Antes de compilar, confirme onde ficam os plugins KIO no seu sistema —
-o `.so` precisa cair no mesmo diretório dos workers oficiais:
+(`ninja-build` é opcional — acrescente `-G Ninja` ao configure se
+preferir. Dependendo da versão do KF6, o configure pode pedir também
+`kf6-ki18n-devel`, dependência do ecossistema KF6, não deste projeto.)
+
+Descubra o diretório de plugins KIO do seu sistema — o plugin precisa
+ficar junto dos workers oficiais:
 
 ```sh
-ls /usr/lib64/qt6/plugins/kf6/kio/    # deve listar file.so, sftp.so etc.
+find /usr -name 'file.so' -path '*kf6/kio*'
+# Fedora/openSUSE: /usr/lib64/qt6/plugins/kf6/kio/
+# Arch:            /usr/lib/qt6/plugins/kf6/kio/
+# Debian/Ubuntu:   /usr/lib/x86_64-linux-gnu/qt6/plugins/kf6/kio/
 ```
 
-Compilação (o prefixo `/usr` garante a instalação nesse diretório; o
-padrão do CMake, `/usr/local`, ficaria fora do caminho de plugins do KDE):
+Clone, compile e instale. O prefixo `/usr` faz o CMake do KDE calcular
+o diretório de plugins da sua distribuição; com o padrão (`/usr/local`)
+o plugin pode cair fora do caminho pesquisado pelo KDE:
 
 ```sh
+git clone https://github.com/TomazBontempo/kio-rclonemount.git
+cd kio-rclonemount
 cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
 cmake --build build
 sudo cmake --install build
-kbuildsycoca6   # atualiza o cache de protocolos do KDE
+kbuildsycoca6 --noincremental   # atualiza o cache de protocolos do KDE
 ```
 
-Verifique o resultado:
+Confirme que `rclonemount.so` apareceu no diretório encontrado acima.
+
+## 3. Configuração
+
+Crie `~/.config/kio_rclonemountrc` listando **seus** remotes (os nomes
+das subpastas de `MountRoot`):
+
+```ini
+[General]
+MountRoot=/mnt/cloud
+Remotes=MeuDrive,OutroDrive
+DiagnosticMode=true
+```
+
+| Chave | Padrão | Descrição |
+|---|---|---|
+| `MountRoot` | `/mnt/cloud` | Raiz dos pontos de automount. |
+| `Remotes` | *(vazio)* | Lista explícita de mountpoints. **Preenchida**: o worker usa a lista e os itens aparecem na Rede mesmo que a pasta ainda não exista. **Vazia**: o worker enumera os subdiretórios existentes de `MountRoot` (leitura do diretório-pai, que não aciona automounts) — nesse caso a pasta precisa existir. |
+| `DiagnosticMode` | `true` | Fase de validação (abaixo). Mude para `false` para ativar. |
+
+Comece **sempre** com `DiagnosticMode=true` numa instalação nova: nesse
+modo o worker apenas registra as operações recebidas e **recusa
+qualquer acesso ao disco** — nenhuma montagem é acionada. Para testes
+rápidos, a variável de ambiente `KIO_RCLONEMOUNT_DIAGNOSTIC=1`/`=0`
+sobrepõe a configuração.
+
+## 4. Atalhos na visão Rede
+
+Se você já tinha atalhos apontando diretamente para os caminhos reais,
+eles continuarão montando tudo ao abrir a Rede. Faça backup e remova-os:
 
 ```sh
-ls /usr/lib64/qt6/plugins/kf6/kio/rclonemount.so
+cp -a ~/.local/share/remoteview ~/.local/share/remoteview.before-kio 2>/dev/null
+
+grep -Rni '^URL=file:///mnt/cloud' ~/.local/share/remoteview 2>/dev/null
+# mova/apague os arquivos listados; o grep deve terminar sem resultados
 ```
 
-## Fase 1 — diagnóstico (padrão)
+Crie um atalho por remote — `~/.local/share/remoteview/MeuDrive.desktop`:
 
-Há um detalhe crítico a verificar por protótipo: **quais operações o
-Dolphin chama ao montar a tela da Network** (`stat()` apenas, ou também
-`listDir()` antecipado). Por isso o worker inicia, por padrão, em **modo
-de diagnóstico**: registra todas as operações recebidas e **nunca** toca
-`/mnt/cloud` — nada é montado. Todas as operações encaminháveis do
-`ForwardingWorkerBase` (`get`, `put`, `mkdir`, `rename`, `copy`, `del`,
-`symlink`, `chmod`, `setModificationTime`) são sobrescritas e recusadas
-enquanto o diagnóstico estiver ativo; `stat`/`listDir`/`mimetype` são
-respondidas apenas com dados sintéticos.
+```ini
+[Desktop Entry]
+Icon=folder-remote
+Name=MeuDrive
+Type=Link
+URL=rclonemount:/MeuDrive
+```
 
-1. Copie a configuração de exemplo e ajuste os remotes:
+(Há modelos prontos em `examples/remoteview/`.) Por fim, rode
+`kbuildsycoca6 --noincremental` — não é estritamente exigido para os
+atalhos, mas é inofensivo e evita estados desatualizados do cache.
 
-   ```sh
-   cp examples/kio_rclonemountrc ~/.config/kio_rclonemountrc
-   ```
+Observação: entradas nativas que o KDE já mostra na Rede (ex.: um
+"Google Drive" do `kio-gdrive`) são independentes destes atalhos —
+mantenha-as ou oculte-as como preferir.
 
-2. **Substitua** os atalhos antigos da visão Network. Os atalhos atuais
-   (`onedrive-rclone.desktop`, `googledrive-rclone.desktop`) apontam
-   diretamente para `file:///mnt/cloud/...` — se permanecerem, haverá
-   entradas duplicadas e eles continuarão montando os dois drives. Faça
-   backup, remova-os e só então instale os novos:
+## 5. Validação (modo diagnóstico)
 
-   ```sh
-   mkdir -p ~/remoteview-backup
-   mv ~/.local/share/remoteview/onedrive-rclone.desktop \
-      ~/.local/share/remoteview/googledrive-rclone.desktop \
-      ~/remoteview-backup/ 2>/dev/null
+Com `DiagnosticMode=true`, todas as operações são registradas em
+`~/.cache/kio_rclonemount/diagnostic.log` (e no journal do usuário,
+categoria `kf.kio.workers.rclonemount`).
 
-   # confira se não sobrou nenhum atalho apontando para /mnt/cloud
-   grep -l 'file:///mnt/cloud' ~/.local/share/remoteview/*.desktop 2>/dev/null
+```sh
+rm -f ~/.cache/kio_rclonemount/diagnostic.log
+# Abra a Rede no Dolphin — SEM clicar nos atalhos
+cat ~/.cache/kio_rclonemount/diagnostic.log
+systemctl is-active mnt-cloud-MeuDrive.mount   # esperado: inactive
+```
 
-   mkdir -p ~/.local/share/remoteview
-   cp examples/remoteview/OneDrive.desktop examples/remoteview/GoogleDrive.desktop ~/.local/share/remoteview/
-   ```
+Repita o `rm -f` antes de cada rodada, para não misturar operações de
+testes anteriores. Dá para validar também por terminal, sem o Dolphin:
 
-3. Limpe o log de execuções anteriores, abra **Network** no Dolphin
-   (sem clicar nos atalhos) e consulte o log:
+```sh
+kioclient ls 'rclonemount:/'          # lista os remotes, sem montar
+kioclient ls 'rclonemount:/MeuDrive'  # em diagnóstico: só MODO-DIAGNOSTICO.txt
+```
 
-   ```sh
-   rm -f ~/.cache/kio_rclonemount/diagnostic.log
-   # ... abrir Network no Dolphin ...
-   cat ~/.cache/kio_rclonemount/diagnostic.log
-   ```
+Interpretação:
 
-   Repita o `rm -f` antes de cada rodada de teste, para que operações de
-   rodadas anteriores não se misturem às atuais.
+- **Só linhas `stat` no log e mounts `inactive`** → perfeito. Siga
+  para a ativação mantendo um atalho por remote.
+- **Linhas `listDir` para um remote específico já ao abrir a Rede** →
+  algum componente do Dolphin/KIO está listando os destinos
+  antecipadamente. Use o modelo alternativo: remova os atalhos
+  individuais e crie um único atalho com `URL=rclonemount:/` (modelo em
+  `examples/remoteview/CloudDrives.desktop`). A listagem da raiz é
+  sintética, então nada monta; só entrar em um remote específico monta.
+- Se clicar num remote durante o diagnóstico, a pasta mostra apenas um
+  marcador `MODO-DIAGNOSTICO.txt` e as demais operações são recusadas
+  com mensagem explicativa — confirmação de que nada tocou o disco.
 
-   (As mesmas linhas vão para o journal, categoria de log
-   `kf.kio.workers.rclonemount`.)
+## 6. Ativação
 
-4. Interprete o resultado:
-
-   - **Só aparece `stat`** para `rclonemount:/OneDrive` e
-     `rclonemount:/GoogleDrive` → a solução com os dois ícones exatamente
-     como estão é viável. Siga para a Fase 2 mantendo os dois atalhos.
-   - **Aparece `listDir` para ambos** já ao abrir a Network → use a
-     alternativa completamente segura: remova os dois atalhos e instale
-     apenas `examples/remoteview/CloudDrives.desktop`, que aponta para
-     `rclonemount:/`. Abrir "Cloud Drives" lista os remotes de forma
-     sintética (não monta nada); somente entrar em OneDrive ou GoogleDrive
-     aciona o respectivo mount. Custa um clique adicional, mas elimina
-     qualquer ambiguidade.
-
-5. Se clicar em um remote durante o diagnóstico, a pasta mostra apenas um
-   marcador `MODO-DIAGNOSTICO.txt` e qualquer outra operação é recusada
-   com uma mensagem explicativa — confirmação visual de que nada foi
-   encaminhado ao disco.
-
-## Fase 2 — versão definitiva
-
-Após validar o log, edite `~/.config/kio_rclonemountrc`:
+Em `~/.config/kio_rclonemountrc`:
 
 ```ini
 DiagnosticMode=false
 ```
 
-Depois **feche completamente e reabra o Dolphin**: a configuração é lida
-quando o processo do worker inicia, e o KIO mantém workers vivos em um
-pool por alguns minutos — um worker remanescente continuaria em modo
-diagnóstico até ser reciclado.
+Depois **feche todas as janelas do Dolphin e reabra**: a configuração é
+lida quando o processo do worker inicia, e o KIO mantém workers em pool
+por alguns minutos — um worker remanescente continuaria em modo
+diagnóstico até ser reciclado. (Não é preciso rodar `kbuildsycoca6`
+para mudança de configuração — só após instalar o plugin ou alterar
+protocolos.)
 
-Nenhuma recompilação é necessária. A partir daí:
+## 7. Comportamento esperado
 
-```text
-Abrir Network        → stat()    → não monta
-Abrir OneDrive       → listDir() → monta somente OneDrive
-Abrir GoogleDrive    → listDir() → monta somente GoogleDrive
-```
+| Ação | Resultado |
+|---|---|
+| Abrir a Rede | Os atalhos aparecem e nenhum remote monta |
+| Abrir um remote | Somente o remote acessado é montado (breve espera na primeira listagem) |
+| Sair da pasta | O mount poderá ser desmontado após ficar realmente ocioso (ver nota do `TimeoutIdleSec` no passo 1) |
+| Manter um arquivo aberto | O mount pode permanecer ativo — comportamento correto |
+| Entrada extra na seção "Remote" da barra lateral | Pode aparecer enquanto o FUSE mount está ativo (observado no Fedora); é um indicador visual, não um problema |
+| Fechar o Dolphin | Não é necessário para desmontar — nos testes o desmonte ocorreu com o Dolphin aberto em outra pasta |
 
-Para testes rápidos, a variável de ambiente `KIO_RCLONEMOUNT_DIAGNOSTIC=1`
-(ou `=0`) sobrepõe a configuração.
+No ambiente testado (Fedora KDE Plasma 6), previews de
+imagens/vídeos/PDF e a abertura direta de arquivos funcionaram
+normalmente: as operações são encaminhadas ao mount local e o worker
+expõe o caminho real de cada arquivo (`UDS_LOCAL_PATH`). O
+comportamento de aplicações externas pode variar conforme a integração
+delas com URLs KIO.
 
-## Configuração (`~/.config/kio_rclonemountrc`)
+## 8. Manutenção
 
-| Chave | Padrão | Descrição |
-|---|---|---|
-| `MountRoot` | `/mnt/cloud` | Raiz dos pontos de automount. |
-| `Remotes` | *(vazio)* | Lista explícita (ex.: `OneDrive,GoogleDrive`). Se vazia, o worker enumera os subdiretórios de `MountRoot` — leitura do diretório-pai, que não atravessa os mountpoints e não aciona automounts. |
-| `DiagnosticMode` | `true` | Fase 1. Mude para `false` na Fase 2. |
+- **Adicionar um remote**: repita o passo 1c–1d para o novo caminho,
+  acrescente o nome em `Remotes=` e crie o `.desktop` correspondente.
+- **Após atualização relevante do Qt/KDE Frameworks**: se o worker
+  deixar de carregar ("protocolo desconhecido") ou apresentar
+  incompatibilidade, recompile e reinstale (passo 2). Não é preciso
+  recompilar preventivamente a cada atualização pequena.
+- **Logs em produção**: as operações vão para o journal do usuário —
 
-## Desinstalação e rollback
+  ```sh
+  journalctl --user -f | grep --line-buffered rclonemount
+  ```
 
-Para voltar exatamente ao estado anterior (nada além disto foi alterado —
-as units do systemd e a configuração do rclone nunca são tocadas):
+  O arquivo `~/.cache/kio_rclonemount/diagnostic.log` só é escrito em
+  modo diagnóstico.
+
+## 9. Desinstalação
+
+Removê-lo não altera nem remove automaticamente as configurações do
+rclone e do systemd. Há dois níveis:
+
+### Remover apenas o KIO worker
 
 ```sh
-# 1. Remover o plugin
-sudo rm /usr/lib64/qt6/plugins/kf6/kio/rclonemount.so
-kbuildsycoca6
+# 1. Restaurar/remover os atalhos rclonemount:/
+rm -f ~/.local/share/remoteview/*.desktop
+cp -a ~/.local/share/remoteview.before-kio/. ~/.local/share/remoteview/ 2>/dev/null
 
-# 2. Remover a configuração e o log de diagnóstico
+# 2. Remover o plugin (diretório encontrado no passo 2)
+sudo rm /usr/lib64/qt6/plugins/kf6/kio/rclonemount.so
+
+# 3. Remover configuração e log
 rm -f ~/.config/kio_rclonemountrc
 rm -rf ~/.cache/kio_rclonemount
 
-# 3. Restaurar os atalhos originais
-rm -f ~/.local/share/remoteview/OneDrive.desktop \
-      ~/.local/share/remoteview/GoogleDrive.desktop \
-      ~/.local/share/remoteview/CloudDrives.desktop
-mv ~/remoteview-backup/*.desktop ~/.local/share/remoteview/ 2>/dev/null
+# 4. Atualizar o cache e reabrir o Dolphin
+kbuildsycoca6 --noincremental
 ```
 
-Reinicie o Dolphin em seguida. Se preferir apenas desativar temporariamente
-o worker sem desinstalar, basta restaurar os atalhos antigos: sem URLs
-`rclonemount:/` em uso, o worker nunca é iniciado.
+A montagem sob demanda continua funcionando por caminho
+(`/mnt/cloud/...`) — só a camada visual do Dolphin é removida.
+
+### Reverter também a montagem sob demanda
+
+Somente se você quiser eliminar o passo 1 por completo:
+
+```sh
+sudo systemctl disable --now mnt-cloud-MeuDrive.automount
+sudo systemctl stop mnt-cloud-MeuDrive.mount
+sudo rm /etc/systemd/system/mnt-cloud-MeuDrive.{mount,automount}
+sudo systemctl daemon-reload
+```
+
+Remova também o link `mount.rclone` (se criado só para isso) e
+alterações em `/etc/fuse.conf` (se nenhum outro serviço as usar).
+Os remotes do `rclone config` são independentes e só precisam ser
+removidos se você quiser abandonar o rclone.
+
+## 10. Solução de problemas
+
+| Sintoma | Causa provável / ação |
+|---|---|
+| "Protocolo desconhecido: rclonemount" | Rode `kbuildsycoca6 --noincremental` e reabra o Dolphin; confirme o `.so` no diretório de plugins (`find /usr -name rclonemount.so`) |
+| Abrir a Rede monta todos os remotes | Causa mais provável: atalho antigo remanescente — `grep -Rni '^URL=file:///mnt/cloud' ~/.local/share/remoteview` |
+| Remote abre vazio com `MODO-DIAGNOSTICO.txt` | `DiagnosticMode` ainda é `true` — passo 6 |
+| Remote não aparece na Rede | Nome ausente/errado em `Remotes=`; se `Remotes=` estiver **vazio**, a pasta precisa existir sob `MountRoot` (modo de descoberta automática) |
+| Mount ocioso não solta após ~15 min | Descubra quem toca o caminho (gravando em arquivo — imprimir no terminal pode gerar acessos extras, e eventos sem caminho resolvido escapariam de um grep ao vivo): |
+
+```sh
+sudo fatrace -t -o /tmp/fatrace-cloud.log
+# reproduza o cenário por 10–15 minutos, depois Ctrl+C e:
+grep -F '/mnt/cloud' /tmp/fatrace-cloud.log
+
+# referências presas (fd, cwd, mmap) enquanto montado:
+sudo fuser -vm /mnt/cloud/MeuDrive
+```
+
+Em sistemas com Btrfs (Fedora), o `fatrace` pode emitir
+`Failed to add watch for /` e `/home` ("Invalid cross-device link") —
+são avisos sobre subvolumes, inofensivos: os demais filesystems,
+incluindo o mount FUSE, continuam monitorados.
 
 ## Estrutura do projeto
 
