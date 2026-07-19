@@ -10,7 +10,7 @@ automatically after sitting idle.
 If you manage rclone mounts with systemd automount units, pointing
 Dolphin shortcuts directly at the mount paths defeats the whole setup:
 just *opening* the Network view makes Dolphin stat those paths to draw
-the icons, which triggers the automounts — and suddenly every cloud
+the icons, which triggers the automounts and suddenly every cloud
 remote is mounted, even though you never opened any of them.
 
 ## The solution
@@ -31,24 +31,23 @@ rclone mount
 ```
 
 The worker never runs `rclone mount`, `systemctl` or `sudo`. It simply
-translates `rclonemount:/...` URLs to the paths under the mount root —
-and chooses *when* to touch them:
+translates `rclonemount:/...` URLs to the paths under the mount root and chooses *when* to touch them:
 
 - **`stat()` on the first level** (what Dolphin does when drawing the
-  Network view) is answered synthetically from memory — "it's a folder,
-  icon `folder-remote`" — without consulting the real path. No
+  Network view) is answered synthetically from memory "it's a folder,
+  icon `folder-remote`" without consulting the real path. No
   automount fires.
 - **`listDir()` and reads inside a remote** (when you actually enter
   it) are rewritten to the real path and forwarded to the `file` worker
   via `KIO::ForwardingWorkerBase`. The first access to the path is what
-  triggers the systemd `.automount` unit — only that remote's.
+  triggers the systemd `.automount` unit, only that remote's.
 - **`listDir()` of the protocol root** (`rclonemount:/`) is a fully
   synthetic listing with one item per remote, touching no mount at all.
 
 Features:
 
 - Lazy, per-remote mounting driven entirely by your existing systemd
-  units — nothing about rclone or systemd is changed or duplicated
+  units, nothing about rclone or systemd is changed or duplicated
 - Previews and direct file opening keep working (the worker exposes the
   real local path of each file to applications)
 - A diagnostic mode (default on fresh installs) that logs every
@@ -59,7 +58,7 @@ Features:
 
 Verified on Fedora KDE Plasma 6 (Qt 6 / KDE Frameworks 6).
 
-Throughout this guide `MyDrive` is a placeholder — substitute the name
+Throughout this guide `MyDrive` is a placeholder, substitute the name
 of each of your remotes (e.g. `OneDrive`, `GoogleDrive`, `Dropbox`).
 
 **About names**: the names the worker uses are the names of the **mount
@@ -75,7 +74,7 @@ URL in Dolphin:    rclonemount:/OneDrive
 
 ## 1. Prerequisite: on-demand mounting with systemd
 
-The plugin mounts nothing itself — it assumes that accessing
+The plugin mounts nothing itself, it assumes that accessing
 `/mnt/cloud/<Remote>` already mounts the remote via systemd automount.
 If you don't have that yet, set it up first (once per remote):
 
@@ -94,7 +93,7 @@ authentication problems from systemd/KIO problems.
 
 - If the units run as **root** (system units, as in the example below)
   and the person accessing the files is your desktop user, the
-  `allow_other` option is required in the unit's `Options` — without it
+  `allow_other` option is required in the unit's `Options`, without it
   only the mounting user can see the filesystem.
 - `user_allow_other` in `/etc/fuse.conf` is only required when the
   **mounting** process is non-root. For system units you normally don't
@@ -142,7 +141,7 @@ TimeoutIdleSec=300
 WantedBy=multi-user.target
 ```
 
-**d)** Enable the `.automount` (not the `.mount` — the trigger is what
+**d)** Enable the `.automount` (not the `.mount`, the trigger is what
 gets enabled):
 
 ```sh
@@ -156,11 +155,11 @@ ls /mnt/cloud/MyDrive                             # mounts on demand and lists
 
 > **About `TimeoutIdleSec`**: with `TimeoutIdleSec=300`, systemd will
 > **attempt** to unmount the filesystem after roughly five minutes
-> without accesses. The actual unmount may happen later — residual
+> without accesses. The actual unmount may happen later, residual
 > accesses, open files, directories in use, or simply the cadence of
 > the kernel's expiry checks can delay it. In tests on Fedora the
 > unmount happened at around 8 minutes. Use ~15 minutes as a practical
-> threshold to start investigating — not as a systemd guarantee.
+> threshold to start investigating, not as a systemd guarantee.
 
 ## 2. Building and installing the plugin
 
@@ -178,7 +177,7 @@ you prefer it. Depending on the KF6 version, configure may also ask for
 `kf6-ki18n-devel`, a KF6 ecosystem dependency, not one of this
 project.)
 
-Find your system's KIO plugin directory — the plugin must land next to
+Find your system's KIO plugin directory, the plugin must land next to
 the official workers:
 
 ```sh
@@ -218,12 +217,12 @@ DiagnosticMode=true
 | Key | Default | Description |
 |---|---|---|
 | `MountRoot` | `/mnt/cloud` | Root of the automount points. |
-| `Remotes` | *(empty)* | Explicit list of mountpoints. **Set**: the worker uses the list, and entries appear in Network even if the directory doesn't exist yet. **Empty**: the worker enumerates the existing subdirectories of `MountRoot` (a read of the parent directory, which triggers no automount) — in that case the directory must exist. |
+| `Remotes` | *(empty)* | Explicit list of mountpoints. **Set**: the worker uses the list, and entries appear in Network even if the directory doesn't exist yet. **Empty**: the worker enumerates the existing subdirectories of `MountRoot` (a read of the parent directory, which triggers no automount), in that case the directory must exist. |
 | `DiagnosticMode` | `true` | Validation phase (below). Set to `false` to activate. |
 
 **Always** start with `DiagnosticMode=true` on a fresh install: in that
 mode the worker only logs the operations it receives and **refuses any
-disk access** — no mount is ever triggered. For quick tests, the
+disk access**, no mount is ever triggered. For quick tests, the
 environment variable `KIO_RCLONEMOUNT_DIAGNOSTIC=1`/`=0` overrides the
 setting.
 
@@ -240,7 +239,7 @@ grep -Rni '^URL=file:///mnt/cloud' ~/.local/share/remoteview 2>/dev/null
 # move/delete the files listed; the grep must end up with no results
 ```
 
-Create one shortcut per remote —
+Create one shortcut per remote
 `~/.local/share/remoteview/MyDrive.desktop`:
 
 ```ini
@@ -252,12 +251,11 @@ URL=rclonemount:/MyDrive
 ```
 
 (Ready-made templates live in `examples/remoteview/`.) Finally run
-`kbuildsycoca6 --noincremental` — not strictly required for the
+`kbuildsycoca6 --noincremental`, not strictly required for the
 shortcuts, but harmless and it avoids stale cache states.
 
 Note: native entries KDE already shows in Network (e.g. a
-"Google Drive" from `kio-gdrive`) are independent from these shortcuts
-— keep or hide them as you prefer.
+"Google Drive" from `kio-gdrive`) are independent from these shortcuts, keep or hide them as you prefer.
 
 ## 5. Validation (diagnostic mode)
 
@@ -294,7 +292,7 @@ Interpreting the result:
   it.
 - If you click a remote while in diagnostic mode, the folder shows only
   a `MODO-DIAGNOSTICO.txt` marker and every other operation is refused
-  with an explanatory message — visual confirmation that nothing
+  with an explanatory message, visual confirmation that nothing
   touched the disk.
 
 ## 6. Activation
@@ -307,8 +305,8 @@ DiagnosticMode=false
 
 Then **close all Dolphin windows and reopen**: the configuration is
 read when the worker process starts, and KIO keeps workers pooled for a
-few minutes — a leftover worker would stay in diagnostic mode until
-recycled. (No `kbuildsycoca6` is needed for a configuration change —
+few minutes, a leftover worker would stay in diagnostic mode until
+recycled. (No `kbuildsycoca6` is needed for a configuration change, 
 only after installing the plugin or changing protocols.)
 
 ## 7. Expected behavior
@@ -336,7 +334,7 @@ may vary depending on their KIO URL integration.
   loading ("unknown protocol") or shows binary incompatibility, rebuild
   and reinstall (step 2). No need to rebuild preventively after every
   minor update.
-- **Logs in production**: operations go to the user journal —
+- **Logs in production**: operations go to the user journal
 
   ```sh
   journalctl --user -f | grep --line-buffered rclonemount
@@ -368,7 +366,7 @@ rm -rf ~/.cache/kio_rclonemount
 kbuildsycoca6 --noincremental
 ```
 
-On-demand mounting keeps working by path (`/mnt/cloud/...`) — only
+On-demand mounting keeps working by path (`/mnt/cloud/...`),  only
 Dolphin's visual layer is removed.
 
 ### Reverting on-demand mounting too
@@ -407,7 +405,7 @@ sudo fuser -vm /mnt/cloud/MyDrive
 ```
 
 On Btrfs systems (Fedora), `fatrace` may print
-`Failed to add watch for /` and `/home` ("Invalid cross-device link") —
+`Failed to add watch for /` and `/home` ("Invalid cross-device link"), 
 these are subvolume-related warnings and harmless: every other
 filesystem, including the FUSE mount, is still monitored.
 
